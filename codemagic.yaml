@@ -23,6 +23,7 @@ workflows:
     scripts:
       - name: Install dependencies
         script: |
+          set -e
           brew install curl unzip || true
 
       - name: Download Godot
@@ -57,22 +58,66 @@ workflows:
           mkdir -p build/ios
 
           GODOT_BIN=$(find tools -type f -path "*Godot*.app/Contents/MacOS/*" | head -n 1)
+          echo "Godot bin: $GODOT_BIN"
 
           "$GODOT_BIN" --headless \
             --path . \
             --export-release "${EXPORT_PRESET}" \
             build/ios
 
+          echo "=== After export ==="
+          find build -maxdepth 5 -print || true
+
+      - name: Inject ios-webview plugin
+        script: |
+          set -e
+
+          echo "=== Searching for xcodeproj ==="
+          find build -name "*.xcodeproj" -print || true
+
+          XCODEPROJ=$(find build -name "*.xcodeproj" | head -n 1)
+
+          if [ -z "$XCODEPROJ" ]; then
+            echo "ERROR: .xcodeproj not found after export"
+            echo "=== build contents ==="
+            find build -maxdepth 5 -print || true
+            exit 1
+          fi
+
+          echo "Using Xcode project: $XCODEPROJ"
+
+          if [ ! -f "addons/ios-webview/ios/inject.sh" ]; then
+            echo "ERROR: addons/ios-webview/ios/inject.sh not found"
+            echo "=== addons contents ==="
+            find addons -maxdepth 5 -print || true
+            exit 1
+          fi
+
+          bash addons/ios-webview/ios/inject.sh "$XCODEPROJ"
+
       - name: Build IPA
         script: |
           set -e
 
           XCODEPROJ=$(find build -name "*.xcodeproj" | head -n 1)
+
+          if [ -z "$XCODEPROJ" ]; then
+            echo "ERROR: .xcodeproj not found before build"
+            find build -maxdepth 5 -print || true
+            exit 1
+          fi
+
           echo "Using project: $XCODEPROJ"
 
           SCHEME=$(xcodebuild -list -project "$XCODEPROJ" \
             | awk '/Schemes:/{flag=1;next} flag && NF{print; exit}' \
             | xargs)
+
+          if [ -z "$SCHEME" ]; then
+            echo "ERROR: scheme not found"
+            xcodebuild -list -project "$XCODEPROJ" || true
+            exit 1
+          fi
 
           echo "Using scheme: $SCHEME"
 
@@ -110,9 +155,9 @@ workflows:
             -exportPath ipa \
             -exportOptionsPlist exportOptions.plist
 
-
     artifacts:
       - ipa/*.ipa
+      - $CM_BUILD_DIR/App.xcarchive
 
     publishing:
       app_store_connect:
